@@ -129,3 +129,16 @@ cargo test --release --locked benchmark_indexed_queries -- --ignored --nocapture
 ## 许可证
 
 MIT
+
+## 自动发布
+
+将 `Cargo.toml` 的版本号和更新后的 `Cargo.lock` 一起提交，再向 GitHub 推送与版本号一致的 `v` 标签。例如，当前版本为 `0.1.0` 时执行以下命令。
+
+```sh
+git tag -a v0.1.0 -m "redb-cli v0.1.0"
+git push origin v0.1.0
+```
+
+[Release 工作流](.github/workflows/release.yml) 在 Linux（glibc）和 macOS 上分别构建 x86_64、ARM64，在 Windows 上构建 x86_64。所有平台通过测试和版本检查后，工作流会自动生成发布说明，并将压缩包和 `SHA256SUMS` 上传到 GitHub Releases。形如 `v0.2.0-rc.1` 的标签会生成预发布版本。
+
+每个压缩包包含可执行文件、README 和许可证。将下载的压缩包和校验文件放在同一目录，在 Linux 上运行 `sha256sum --check --ignore-missing SHA256SUMS`，或在 macOS 上运行 `shasum -a 256 *.tar.gz` 与 `SHA256SUMS` 逐项比对。Windows 用户可用 PowerShell 的 `Get-FileHash *.zip -Algorithm SHA256` 与校验文件逐项比对。
