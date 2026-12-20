@@ -180,8 +180,13 @@ impl Column {
         let codec = self
             .codec
             .ok_or_else(|| CliError::UnsupportedType(self.name().into()))?;
-        (codec.encode)(literal)
-            .ok_or_else(|| CliError::InvalidValue(format!("{literal} 无法转换为 {}", self.name())))
+        (codec.encode)(literal).ok_or_else(|| {
+            CliError::InvalidValue(local!(
+                "{literal} 无法转换为 {}",
+                "Cannot convert {literal} to {}",
+                self.name()
+            ))
+        })
     }
 
     pub fn format(&self, bytes: &[u8], raw: bool) -> String {
@@ -246,7 +251,9 @@ impl Schema {
                 result => return result,
             }
         }
-        Err(CliError::Engine("无法确定表的定长编码。".into()))
+        Err(CliError::Engine(
+            crate::lang::tr("无法确定表的定长编码。", "Cannot determine fixed width.").into(),
+        ))
     }
 
     pub fn scoped<T>(&self, f: impl FnOnce() -> T) -> T {
@@ -335,7 +342,10 @@ pub fn ensure_key(column: &str) -> CliResult<()> {
     if column.eq_ignore_ascii_case("key") || column == "键" {
         Ok(())
     } else {
-        Err(CliError::Engine(format!("仅支持键列，收到 '{column}'。")))
+        Err(CliError::Engine(local!(
+            "仅支持键列，收到 '{column}'。",
+            "Expected key, got '{column}'."
+        )))
     }
 }
 

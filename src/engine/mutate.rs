@@ -21,7 +21,13 @@ pub fn delete(
     condition: &Condition,
 ) -> CliResult<QueryResult> {
     let Condition::Equals(column, key) = condition else {
-        return Err(CliError::Engine("DELETE 仅支持 WHERE key = <值>。".into()));
+        return Err(CliError::Engine(
+            crate::lang::tr(
+                "DELETE 仅支持 WHERE key = <值>。",
+                "DELETE requires WHERE key = <value>.",
+            )
+            .into(),
+        ));
     };
     ensure_key(column)?;
     mutate(txn, table, key, None)
@@ -43,7 +49,11 @@ fn mutate(
             .any(|table| table.name() == name)
         {
             return Err(CliError::UnsupportedType(
-                "Multimap 表目前仅支持读取和删表".into(),
+                crate::lang::tr(
+                    "Multimap 表目前仅支持读取和删表",
+                    "Multimap supports reads and DROP TABLE only.",
+                )
+                .into(),
             ));
         }
         return Err(CliError::TableNotFound(name.into()));
@@ -56,11 +66,17 @@ fn mutate(
         let mut table = txn.open_table(definition)?;
         let message = if let Some(value) = value.as_deref() {
             table.insert(key.as_ref(), value)?;
-            format!("已写入表 '{name}'。")
+            local!("已写入表 '{name}'。", "Wrote to '{name}'.")
         } else if table.remove(key.as_ref())?.is_some() {
-            format!("已从 '{name}' 删除 1 行。")
+            local!(
+                "已从 '{name}' 删除 1 行。",
+                "Deleted one row from '{name}'."
+            )
         } else {
-            format!("在 '{name}' 中未找到匹配的行。")
+            local!(
+                "在 '{name}' 中未找到匹配的行。",
+                "No matching row in '{name}'."
+            )
         };
         Ok(QueryResult::with_message(message))
     })

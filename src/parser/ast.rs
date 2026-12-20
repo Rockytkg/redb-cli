@@ -6,6 +6,7 @@ macro_rules! data_types {
         pub enum DataType { $($variant),+ }
 
         impl DataType {
+            pub const ALIASES: &'static [&'static str] = &[$($($alias,)+)+];
             pub fn from_str(s: &str) -> Option<Self> {
                 match s.to_ascii_uppercase().as_str() {
                     $($($alias)|+ => Some(Self::$variant),)+

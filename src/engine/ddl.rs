@@ -14,8 +14,9 @@ pub fn create_table(
     ensure_name(name)?;
     let schema = Schema::new(key.type_name(), value.type_name());
     if !schema.key.is_key() {
-        return Err(CliError::UnsupportedType(format!(
+        return Err(CliError::UnsupportedType(local!(
             "{} 不能作为 redb 键",
+            "{} cannot be a redb key",
             schema.key.name()
         )));
     }
@@ -23,8 +24,9 @@ pub fn create_table(
         txn.open_table(TableDefinition::<RawKey, RawValue>::new(name))
             .map(drop)
     })?;
-    Ok(QueryResult::with_message(format!(
+    Ok(QueryResult::with_message(local!(
         "表 '{name}' 已创建（键 {}，值 {}）。",
+        "Created table '{name}' (key {}, value {}).",
         schema.key.name(),
         schema.value.name()
     )))
@@ -42,12 +44,17 @@ pub fn drop_table(txn: &WriteTransaction, name: &str) -> CliResult<QueryResult> 
     if !removed {
         return Err(CliError::TableNotFound(name.into()));
     }
-    Ok(QueryResult::with_message(format!("表 '{name}' 已删除。")))
+    Ok(QueryResult::with_message(local!(
+        "表 '{name}' 已删除。",
+        "Dropped table '{name}'."
+    )))
 }
 
 pub fn ensure_name(name: &str) -> CliResult<()> {
     if name.is_empty() {
-        Err(CliError::Engine("表名不能为空。".into()))
+        Err(CliError::Engine(
+            crate::lang::tr("表名不能为空。", "Table name cannot be empty.").into(),
+        ))
     } else {
         Ok(())
     }

@@ -23,7 +23,10 @@ pub struct QueryResult {
 impl QueryResult {
     pub fn from_rows(rows: Vec<Vec<String>>) -> Self {
         Self {
-            columns: vec!["键".into(), "值".into()],
+            columns: vec![
+                crate::lang::tr("键", "key").into(),
+                crate::lang::tr("值", "value").into(),
+            ],
             rows,
             message: None,
         }
@@ -37,7 +40,7 @@ impl QueryResult {
     }
     pub fn count_only(count: u64) -> Self {
         Self {
-            columns: vec!["行数".into()],
+            columns: vec![crate::lang::tr("行数", "rows").into()],
             rows: vec![vec![count.to_string()]],
             message: None,
         }
@@ -97,33 +100,30 @@ impl<'a> Snapshot<'a> {
         Ok(names)
     }
 
-    pub fn dump(&self, name: &str, raw: bool, out: &mut impl std::io::Write) -> CliResult<()> {
-        // Borrow the writer only while emitting a row. Both callbacks are
-        // synchronous and only one is selected for any given table.
-        let out = std::cell::RefCell::new(out);
-        let emit = |schema: &Schema, key: &[u8], value: &[u8]| -> CliResult<()> {
-            writeln!(
-                out.borrow_mut(),
-                "{:?}\t{:?}",
-                schema.key.format(key, raw),
-                schema.value.format(value, raw)
-            )?;
-            Ok(())
-        };
+    pub fn dump(
+        &self,
+        name: &str,
+        raw: bool,
+        emit: impl Fn(&str, String) -> CliResult<()>,
+    ) -> CliResult<()> {
         self.visit(
             name,
             |schema, table| {
                 for item in table.scan((Unbounded, Unbounded))? {
                     let (key, value) = item?;
-                    emit(schema, key.value(), value.value())?;
+                    emit(
+                        &schema.key.format(key.value(), raw),
+                        schema.value.format(value.value(), raw),
+                    )?;
                 }
                 Ok(())
             },
             |schema, table| {
                 for item in table.scan((Unbounded, Unbounded))? {
                     let (key, values) = item?;
+                    let key = schema.key.format(key.value(), raw);
                     for value in values {
-                        emit(schema, key.value(), value?.value())?;
+                        emit(&key, schema.value.format(value?.value(), raw))?;
                     }
                 }
                 Ok(())
@@ -376,23 +376,68 @@ impl<'a> KeyRange<'a> {
     }
 }
 
-pub fn execute_describe(snapshot: &Snapshot<'_>, name: &str) -> CliResult<QueryResult> {
+#[derive(serde::Serialize)]
+pub struct TableReport<'a> {
+    pub table: &'a str,
+    kind: &'static str,
+    key_type: String,
+    key_width: Option<usize>,
+    value_type: String,
+    value_width: Option<usize>,
+    rows: u64,
+    tree_height: u32,
+    leaf_pages: u64,
+    branch_pages: u64,
+    stored_bytes: u64,
+    metadata_bytes: u64,
+    fragmented_bytes: u64,
+}
+
+impl TableReport<'_> {
+    pub fn text(self) -> String {
+        let width = |width: Option<usize>| {
+            width.map_or_else(
+                || crate::lang::tr("变长", "variable").into(),
+                |n| format!("{n} B"),
+            )
+        };
+        local!("表 {}\n  类型 {}\n  键类型 {}（{}）\n  值类型 {}（{}）\n  行数 {}\n  树高度 {}\n  叶页 {}，分支页 {}\n  数据 {} B，元数据 {} B，碎片 {} B", "Table {}\n  Kind {}\n  Key {} ({})\n  Value {} ({})\n  Rows {}\n  Height {}\n  Leaf pages {}, branch pages {}\n  Data {} B, metadata {} B, fragmented {} B",
+            cell(self.table.into()), self.kind, cell(self.key_type), width(self.key_width), cell(self.value_type), width(self.value_width), self.rows,
+            self.tree_height, self.leaf_pages, self.branch_pages, self.stored_bytes, self.metadata_bytes, self.fragmented_bytes
+        )
+    }
+}
+
+pub fn table_report<'a>(snapshot: &Snapshot<'_>, name: &'a str) -> CliResult<TableReport<'a>> {
     let describe = |schema: &Schema, table: &dyn ReadableTableMetadata, kind| {
         let stats = table.stats()?;
-        let name = cell(name.to_owned());
-        let width =
-            |width: Option<usize>| width.map_or_else(|| "变长".into(), |n| format!("{n} B"));
-        Ok(QueryResult::with_message(format!(
-            "表 {name}\n  类型 {kind}\n  键类型 {}（{}）\n  值类型 {}（{}）\n  行数 {}\n  树高度 {}\n  叶页 {}，分支页 {}\n  数据 {} B，元数据 {} B，碎片 {} B",
-            cell(schema.key.name().to_owned()), width(schema.key.width()), cell(schema.value.name().to_owned()), width(schema.value.width()), table.len()?,
-            stats.tree_height(), stats.leaf_pages(), stats.branch_pages(), stats.stored_bytes(), stats.metadata_bytes(), stats.fragmented_bytes()
-        )))
+        Ok(TableReport {
+            table: name,
+            kind,
+            key_type: schema.key.name().into(),
+            key_width: schema.key.width(),
+            value_type: schema.value.name().into(),
+            value_width: schema.value.width(),
+            rows: table.len()?,
+            tree_height: stats.tree_height(),
+            leaf_pages: stats.leaf_pages(),
+            branch_pages: stats.branch_pages(),
+            stored_bytes: stats.stored_bytes(),
+            metadata_bytes: stats.metadata_bytes(),
+            fragmented_bytes: stats.fragmented_bytes(),
+        })
     };
     snapshot.visit(
         name,
         |schema, table| describe(schema, table, "TABLE"),
         |schema, table| describe(schema, table, "MULTIMAP"),
     )
+}
+
+pub fn execute_describe(snapshot: &Snapshot<'_>, name: &str) -> CliResult<QueryResult> {
+    Ok(QueryResult::with_message(
+        table_report(snapshot, name)?.text(),
+    ))
 }
 #[cfg(test)]
 mod tests {
@@ -453,14 +498,17 @@ mod tests {
             false,
         )
         .unwrap();
-        assert_eq!(rows.columns, vec!["键", "值"]);
+        assert_eq!(
+            rows.columns,
+            vec![crate::lang::tr("键", "key"), crate::lang::tr("值", "value")]
+        );
         assert_eq!(
             rows.rows,
             vec![vec!["3".to_string(), "Charlie".to_string()]]
         );
 
         let count = execute_select(&db, "users", Some(&condition), None, None, None, true).unwrap();
-        assert_eq!(count.columns, vec!["行数"]);
+        assert_eq!(count.columns, vec![crate::lang::tr("行数", "rows")]);
         assert_eq!(count.rows, vec![vec!["2".to_string()]]);
 
         drop(db);
@@ -559,7 +607,7 @@ mod tests {
         drop(db);
         let before = fs::read(&path).unwrap();
         let mut out = Vec::new();
-        crate::engine::meta::inspect(&path, true, false, &mut out).unwrap();
+        crate::engine::meta::inspect(&path, &[], true, false, false, &mut out).unwrap();
         let text = String::from_utf8(out).unwrap();
         assert_eq!(text.matches("0x0102ff").count(), 1000);
         assert!(text.contains("(7, 9)"));

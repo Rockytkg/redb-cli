@@ -11,8 +11,10 @@ cargo install --path . --locked
 
 ```sh
 redb-cli --inspect mydata.redb
-redb-cli --dump mydata.redb > database.txt
-redb-cli --dump --raw mydata.redb > database-hex.txt
+redb-cli --dump mydata.redb -o database.txt
+redb-cli --dump --raw mydata.redb -o database-hex.txt
+redb-cli --inspect --jsonl mydata.redb
+redb-cli --dump --jsonl --table users --table tags mydata.redb -o selected.jsonl
 ```
 
 | 参数 | 输出 |
@@ -22,6 +24,24 @@ redb-cli --dump --raw mydata.redb > database-hex.txt
 | `--dump --raw` | 表统计与所有键值对，键和值使用十六进制保留完整原始编码 |
 
 分析和导出在同一个只读快照中完成。导出逐行写到带缓冲的输出流，内存无需容纳整张表。Multimap 的每个键值关联占一行。只读模式要求文件已经存在且未被写进程打开，任何打开或读取错误都会报告。它不会执行数据库恢复或文件迁移。
+
+### 脚本与大库导出
+
+- `--table NAME` 按原始表名精确匹配，可重复指定。重复项只输出一次，按表名排序。任一表缺失时，命令在输出前失败。
+- `--jsonl` 每行一个 JSON 对象。`event=database` 提供文件大小、用户表总数和选中数量，接着每张表先输出 `event=table` 及统计信息。变长列的宽度为 `null`。使用 `--dump` 时，每条关联再输出一行 `event=row`，包含 `table`、`key` 和 `value`。键值统一为字符串，避免 128 位整数精度损失。需要保留字节编码时加 `--raw`。
+- `-o PATH` 或 `--output PATH` 在目标目录写临时文件，成功后发布，拒绝覆盖现有文件。默认写标准输出，读取中途出错时可能已有部分输出，脚本应检查退出码。避免用 shell 的 `>` 指向已有数据库，shell 会在命令启动前截断文件。
+
+## 离线备份与完整性校验
+
+先关闭写入数据库的应用。两个命令都以只读方式打开源文件，复制期间持有共享锁，无法加锁时退出。成功返回 0，执行失败返回 1，参数错误返回 2。
+
+```sh
+redb-cli --backup snapshot.redb mydata.redb
+redb-cli --check snapshot.redb
+```
+
+- `--backup DEST SOURCE` 逐字节复制整个文件，包括未使用空间和可能残留的旧数据。发布前用 redb 只读打开副本，拒绝覆盖已有目标。请按源库的敏感级别保护备份。可打开仅表示通过打开检查，完整校验需另行执行。
+- `--check FILE` 在系统临时目录创建独立副本，再调用 redb 的 `check_integrity()`。请预留至少一个数据库大小的可用空间。需要恢复、校验失败或仅在修复后可用时均返回失败。源文件保持原样。校验范围由 redb 引擎决定，不验证业务数据含义。
 
 ## 交互式操作
 
@@ -51,6 +71,37 @@ SELECT * FROM users\G
 - `INSERT` 按键写入或覆盖普通表记录。`DELETE` 支持按键等值删除。`DROP TABLE` 支持普通表和 Multimap。
 - `BEGIN` 后，查询和表目录能看到该事务内的变更。`COMMIT` 提交，`ROLLBACK` 回滚。退出时回滚未提交事务。
 - `.info` 查看数据库整体统计。`.compact` 在没有活动事务时回收空间。`.tables` 等同于 `SHOW TABLES`。`.help` 打印帮助。
+
+### 交互式命令引导
+
+默认使用中文。启动时可以指定 `redb-cli --lang en mydata.redb`，进入后用 `.lang zh` 或 `.lang en` 即时切换。切换仅影响当前进程，保留连接和事务，SQL 关键字、表名、用户数据以及 JSONL 字段保持原样。
+
+| 操作 | 效果 |
+|---|---|
+| `?` | 立即显示当前光标处的帮助，保留输入与光标位置 |
+| `sel?` / `SELECT ?` | 前者按前缀查找命令，后者列出下一步可选项 |
+| Tab | 补全关键字、表名、类型或 `.open` 路径。多个匹配时扩展公共前缀，再按 Tab 查看列表 |
+| → | 在行末接受可插入的提示。方括号内的选项和参数占位符仅供参考 |
+| ↑ / ↓ | 查阅当前会话的命令历史 |
+| Ctrl+C | 取消当前输入。已开始的事务仍需显式提交或回滚 |
+| `.help select` | 只查看指定命令或前缀的语法 |
+| `.close` | 断开数据库连接并保留命令行，活动事务期间拒绝断开 |
+
+例如，输入 `sel` 按 Tab，再输入 `* FROM ` 后按 `?` 即可查看表名。选好表后输入空格并按 `?`，界面会显示如下选项。
+
+```text
+redb(mydata.redb)> SELECT * FROM users ?
+  WHERE          按键筛选
+  ORDER BY       按键排序
+  LIMIT          限制行数
+  OFFSET         跳过行数
+  \G             纵向显示
+  <cr>           执行命令
+```
+
+`<cr>` 表示可以按回车提交当前输入。帮助不会执行语句。字符串、反引号标识符和 SQL 注释内的问号保留原义。输入未闭合的 SQL 括号后按回车可续行。
+
+写事务期间提示符变为 `redb(mydata.redb)(txn)#`。表名补全包含当前事务新建的表，并在回滚后更新。包含空格或关键字的表名自动添加反引号。含控制字符的表名不在补全列表中显示。写入和按键删除的补全列表会过滤 Multimap 表。
 
 ## 类型与兼容范围
 

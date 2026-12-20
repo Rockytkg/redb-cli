@@ -200,7 +200,7 @@ impl<'a> Lexer<'a> {
             s.push(ch);
             self.advance();
         }
-        Err("Unterminated string literal".to_string())
+        Err(crate::lang::tr("字符串未闭合", "Unterminated string literal").to_string())
     }
 
     fn read_number(&mut self) -> Result<Token, String> {
@@ -225,14 +225,14 @@ impl<'a> Lexer<'a> {
                 .ok()
                 .filter(|n| n.is_finite())
                 .map(Token::FloatLit)
-                .ok_or_else(|| format!("无效浮点数 {num}"))
+                .ok_or_else(|| local!("无效浮点数 {num}", "Invalid float {num}"))
         } else {
             match num.parse::<i64>() {
                 Ok(value) => Ok(Token::IntLit(value)),
                 Err(_) if num.parse::<i128>().is_ok() || num.parse::<u128>().is_ok() => {
                     Ok(Token::StringLit(num.to_owned()))
                 }
-                Err(_) => Err(format!("无效整数 {num}")),
+                Err(_) => Err(local!("无效整数 {num}", "Invalid integer {num}")),
             }
         }
     }
@@ -299,7 +299,7 @@ impl<'a> Lexer<'a> {
                     self.advance();
                     Ok(Token::Neq)
                 } else {
-                    Err("Unexpected character '!'".to_string())
+                    Err(crate::lang::tr("意外的字符 !", "Unexpected character '!'").to_string())
                 }
             }
             '<' => {
@@ -333,17 +333,21 @@ impl<'a> Lexer<'a> {
                     self.advance();
                     Ok(Token::VerticalTerminator)
                 } else {
-                    Err("Unexpected backslash command. Did you mean \\G?".to_string())
+                    Err(crate::lang::tr(
+                        "未知反斜杠命令，请使用 \\G",
+                        "Unexpected backslash command. Did you mean \\G?",
+                    )
+                    .to_string())
                 }
             }
             '\'' | '"' => self.read_string(),
             '`' => match self.read_string()? {
                 Token::StringLit(name) if !name.is_empty() => Ok(Token::Ident(name)),
-                _ => Err("表名不能为空".into()),
+                _ => Err(crate::lang::tr("表名不能为空", "Table name cannot be empty").into()),
             },
             c if c.is_alphabetic() || c == '_' => Ok(self.read_ident_or_keyword()),
             c if c.is_ascii_digit() || c == '-' => self.read_number(),
-            _ => Err(format!("Unexpected character: '{}'", ch)),
+            _ => Err(local!("意外的字符 {}", "Unexpected character: '{}'", ch)),
         }
     }
 }

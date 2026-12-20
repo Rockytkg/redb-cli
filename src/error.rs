@@ -3,40 +3,40 @@ use thiserror::Error;
 /// 统一错误类型
 #[derive(Error, Debug)]
 pub enum CliError {
-    #[error("I/O 错误: {0}")]
+    #[error("{label}: {0}", label=crate::lang::tr("I/O 错误","I/O error"))]
     Io(#[from] std::io::Error),
 
-    #[error("redb 事务错误: {0}")]
+    #[error("{label}: {0}", label=crate::lang::tr("redb 事务错误","Transaction error"))]
     Transaction(#[from] redb::TransactionError),
 
-    #[error("redb 表错误: {0}")]
+    #[error("{label}: {0}", label=crate::lang::tr("redb 表错误","Table error"))]
     Table(#[from] redb::TableError),
 
-    #[error("redb 存储错误: {0}")]
+    #[error("{label}: {0}", label=crate::lang::tr("redb 存储错误","Storage error"))]
     Storage(#[from] redb::StorageError),
 
-    #[error("redb 数据库错误: {0}")]
+    #[error("{label}: {0}", label=crate::lang::tr("redb 数据库错误","Database error"))]
     Database(#[from] redb::DatabaseError),
 
-    #[error("redb 提交错误: {0}")]
+    #[error("{label}: {0}", label=crate::lang::tr("redb 提交错误","Commit error"))]
     Commit(#[from] redb::CommitError),
 
-    #[error("redb 压缩错误: {0}")]
+    #[error("{label}: {0}", label=crate::lang::tr("redb 压缩错误","Compaction error"))]
     Compaction(#[from] redb::CompactionError),
 
-    #[error("引擎错误: {0}")]
+    #[error("{label}: {0}", label=crate::lang::tr("引擎错误","Engine error"))]
     Engine(String),
 
-    #[error("未打开数据库")]
+    #[error("{}", crate::lang::tr("未打开数据库", "No database open"))]
     NoDatabase,
 
-    #[error("表不存在: {0}")]
+    #[error("{label}: {0}", label=crate::lang::tr("表不存在","Table not found"))]
     TableNotFound(String),
 
-    #[error("不支持的类型: {0}")]
+    #[error("{label}: {0}", label=crate::lang::tr("不支持的类型","Unsupported type"))]
     UnsupportedType(String),
 
-    #[error("无效的值: {0}")]
+    #[error("{label}: {0}", label=crate::lang::tr("无效的值","Invalid value"))]
     InvalidValue(String),
 }
 

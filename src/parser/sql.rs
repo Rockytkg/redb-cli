@@ -72,8 +72,8 @@ impl Parser {
                 let output_mode = self.consume_output_terminator();
                 Ok(Statement::DotCompact { output_mode })
             }
-            Some(tok) => Err(format!("Unexpected token: {:?}", tok)),
-            None => Err("Empty input".to_string()),
+            Some(tok) => Err(local!("意外的标记 {:?}", "Unexpected token: {:?}", tok)),
+            None => Err(crate::lang::tr("输入为空", "Empty input").to_string()),
         }
     }
 
@@ -121,8 +121,12 @@ impl Parser {
     fn expect_ident(&mut self) -> Result<String, String> {
         match self.advance() {
             Some(Token::Ident(s)) => Ok(s),
-            Some(t) => Err(format!("Expected identifier, got {:?}", t)),
-            None => Err("Unexpected end of input".into()),
+            Some(t) => Err(local!(
+                "需要标识符，收到 {:?}",
+                "Expected identifier, got {:?}",
+                t
+            )),
+            None => Err(crate::lang::tr("语句不完整", "Unexpected end of input").into()),
         }
     }
 
@@ -132,8 +136,13 @@ impl Parser {
                 self.advance();
                 Ok(())
             }
-            Some(t) => Err(format!("Expected {:?}, got {:?}", tok, t)),
-            None => Err("Unexpected end of input".into()),
+            Some(t) => Err(local!(
+                "需要 {:?}，收到 {:?}",
+                "Expected {:?}, got {:?}",
+                tok,
+                t
+            )),
+            None => Err(crate::lang::tr("语句不完整", "Unexpected end of input").into()),
         }
     }
 
@@ -207,7 +216,11 @@ impl Parser {
             self.advance();
             match self.advance() {
                 Some(Token::IntLit(n)) if n >= 0 => Some(n as u64),
-                _ => return Err("Expected integer for LIMIT".into()),
+                _ => {
+                    return Err(
+                        crate::lang::tr("LIMIT 需要非负整数", "Expected integer for LIMIT").into(),
+                    )
+                }
             }
         } else {
             None
@@ -217,7 +230,13 @@ impl Parser {
             self.advance();
             match self.advance() {
                 Some(Token::IntLit(n)) if n >= 0 => Some(n as u64),
-                _ => return Err("Expected integer for OFFSET".into()),
+                _ => {
+                    return Err(crate::lang::tr(
+                        "OFFSET 需要非负整数",
+                        "Expected integer for OFFSET",
+                    )
+                    .into())
+                }
             }
         } else {
             None
@@ -269,8 +288,14 @@ impl Parser {
                 self.advance();
                 Ok(Condition::LessEquals(col, self.parse_literal()?))
             }
-            Some(t) => Err(format!("Expected comparison operator, got {:?}", t)),
-            None => Err("Unexpected end of input in WHERE".into()),
+            Some(t) => Err(local!(
+                "需要比较运算符，收到 {:?}",
+                "Expected comparison operator, got {:?}",
+                t
+            )),
+            None => {
+                Err(crate::lang::tr("WHERE 条件不完整", "Unexpected end of input in WHERE").into())
+            }
         }
     }
 
@@ -281,8 +306,12 @@ impl Parser {
             Some(Token::StringLit(s)) => Ok(Literal::String(s)),
             Some(Token::Null) => Ok(Literal::Null),
             Some(Token::Ident(s)) => Ok(Literal::String(s)),
-            Some(t) => Err(format!("Expected literal, got {:?}", t)),
-            None => Err("Unexpected end of input".into()),
+            Some(t) => Err(local!(
+                "需要字面量，收到 {:?}",
+                "Expected literal, got {:?}",
+                t
+            )),
+            None => Err(crate::lang::tr("语句不完整", "Unexpected end of input").into()),
         }
     }
 
@@ -332,10 +361,10 @@ impl Parser {
         let vt = self.expect_ident()?;
         self.eat(&Token::RParen)?;
         let output_mode = self.consume_output_terminator();
-        let key_type =
-            DataType::from_str(&kt).ok_or_else(|| format!("Unknown key type: {}", kt))?;
-        let value_type =
-            DataType::from_str(&vt).ok_or_else(|| format!("Unknown value type: {}", vt))?;
+        let key_type = DataType::from_str(&kt)
+            .ok_or_else(|| local!("未知键类型 {}", "Unknown key type: {}", kt))?;
+        let value_type = DataType::from_str(&vt)
+            .ok_or_else(|| local!("未知值类型 {}", "Unknown value type: {}", vt))?;
         Ok(Statement::CreateTable {
             name,
             key_type,

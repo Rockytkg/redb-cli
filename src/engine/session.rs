@@ -26,13 +26,23 @@ impl Session {
             self.path = Some(PathBuf::from(path));
             self.db = Some(db);
         }
-        println!("已连接到 {}", self.filename());
+        println!(
+            "{}",
+            local!(
+                "已连接到 {}",
+                "Connected to {}",
+                super::display::cell(self.filename().into())
+            )
+        );
         Ok(())
     }
 
     fn ensure_idle(&self) -> CliResult<()> {
         if self.has_active_write() {
-            return Err(CliError::Engine("请先 COMMIT 或 ROLLBACK。".into()));
+            return Err(CliError::Engine(
+                crate::lang::tr("请先 COMMIT 或 ROLLBACK。", "Run COMMIT or ROLLBACK first.")
+                    .into(),
+            ));
         }
         Ok(())
     }
@@ -52,7 +62,7 @@ impl Session {
             .as_ref()
             .and_then(|p| p.file_name())
             .and_then(|n| n.to_str())
-            .map(|n| format!("redb({})", n))
+            .map(|n| format!("redb({})", super::display::cell(n.into())))
             .unwrap_or_else(|| "redb(no db)".to_string())
     }
 
@@ -68,13 +78,20 @@ impl Session {
     pub fn begin_write(&mut self) -> CliResult<()> {
         if self.write_txn.is_some() {
             return Err(CliError::Engine(
-                "已存在活动事务，请先 COMMIT 或 ROLLBACK。".to_string(),
+                crate::lang::tr(
+                    "已存在活动事务，请先 COMMIT 或 ROLLBACK。",
+                    "Transaction already active. Run COMMIT or ROLLBACK first.",
+                )
+                .to_string(),
             ));
         }
         let db = self.db()?;
         let txn = db.begin_write()?;
         self.write_txn = Some(txn);
-        println!("写事务已开始。");
+        println!(
+            "{}",
+            crate::lang::tr("写事务已开始。", "Write transaction started.")
+        );
         Ok(())
     }
 
@@ -95,10 +112,13 @@ impl Session {
         match self.write_txn.take() {
             Some(txn) => {
                 txn.commit()?;
-                println!("事务已提交。");
+                println!("{}", crate::lang::tr("事务已提交。", "Committed."));
                 Ok(())
             }
-            None => Err(CliError::Engine("没有活动的事务可以提交。".to_string())),
+            None => Err(CliError::Engine(
+                crate::lang::tr("没有活动的事务可以提交。", "No transaction to commit.")
+                    .to_string(),
+            )),
         }
     }
 
@@ -106,10 +126,13 @@ impl Session {
         match self.write_txn.take() {
             Some(txn) => {
                 txn.abort()?;
-                println!("事务已回滚。");
+                println!("{}", crate::lang::tr("事务已回滚。", "Rolled back."));
                 Ok(())
             }
-            None => Err(CliError::Engine("没有活动的事务可以回滚。".to_string())),
+            None => Err(CliError::Engine(
+                crate::lang::tr("没有活动的事务可以回滚。", "No transaction to roll back.")
+                    .to_string(),
+            )),
         }
     }
 

@@ -30,10 +30,10 @@ pub fn render_table(result: &QueryResult) -> String {
         return msg.clone();
     }
     if result.columns.is_empty() {
-        return "空结果。".into();
+        return crate::lang::tr("空结果。", "Empty result.").into();
     }
     if result.rows.is_empty() {
-        return "空集 (0 行)。".into();
+        return crate::lang::tr("空集 (0 行)。", "Empty set (0 rows).").into();
     }
 
     let col_count = result.columns.len();
@@ -77,7 +77,7 @@ pub fn render_table(result: &QueryResult) -> String {
 
     let n = result.rows.len();
     if n > 0 {
-        out.push_str(&format!("\n{} 行", n));
+        out.push_str(&local!("\n{} 行", "\n{} row(s)", n));
     }
 
     out
@@ -88,10 +88,10 @@ pub fn render_vertical(result: &QueryResult) -> String {
         return msg.clone();
     }
     if result.columns.is_empty() {
-        return "空结果。".into();
+        return crate::lang::tr("空结果。", "Empty result.").into();
     }
     if result.rows.is_empty() {
-        return "空集 (0 行)。".into();
+        return crate::lang::tr("空集 (0 行)。", "Empty set (0 rows).").into();
     }
 
     let label_width = result
@@ -122,7 +122,7 @@ pub fn render_vertical(result: &QueryResult) -> String {
             out.push('\n');
         }
     }
-    out.push_str(&format!("{} 行", result.rows.len()));
+    out.push_str(&local!("{} 行", "{} row(s)", result.rows.len()));
     out
 }
 
