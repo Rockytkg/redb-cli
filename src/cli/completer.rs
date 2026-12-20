@@ -17,7 +17,7 @@ pub struct ReplHelper {
 impl ReplHelper {
     pub fn new() -> Self {
         ReplHelper {
-            completer: CommandCompleter::new(),
+            completer: CommandCompleter,
             hinter: HistoryHinter::new(),
             highlighter: MatchingBracketHighlighter::new(),
             validator: MatchingBracketValidator::new(),
@@ -89,27 +89,77 @@ impl Validator for ReplHelper {
 impl Helper for ReplHelper {}
 
 /// Simple completer that suggests SQL keywords and dot commands.
-pub struct CommandCompleter {
-    keywords: Vec<String>,
-}
+pub struct CommandCompleter;
 
-impl CommandCompleter {
-    pub fn new() -> Self {
-        let keywords = vec![
-            "SELECT", "FROM", "WHERE", "INSERT", "INTO", "VALUES", "DELETE", "CREATE", "TABLE",
-            "DROP", "SHOW", "TABLES", "DESCRIBE", "DESC", "AND", "OR", "ORDER", "BY", "ASC",
-            "DESC", "LIMIT", "OFFSET", "BETWEEN", "COUNT", "NOT", "NULL", "SET", "KEY", "BEGIN",
-            "COMMIT", "ROLLBACK", "INT", "INTEGER", "I64", "U64", "UINT", "FLOAT", "F64", "REAL",
-            "STRING", "TEXT", "STR", "BOOL", "BOOLEAN", "BYTES", "BLOB", "HELP", "CLEAR", "EXIT",
-            "QUIT", ".open", ".info", ".compact", ".help",
-        ]
-        .into_iter()
-        .map(|s| s.to_string())
-        .collect();
-
-        CommandCompleter { keywords }
-    }
-}
+const KEYWORDS: &[&str] = &[
+    "SELECT",
+    "FROM",
+    "WHERE",
+    "INSERT",
+    "INTO",
+    "VALUES",
+    "DELETE",
+    "CREATE",
+    "TABLE",
+    "DROP",
+    "SHOW",
+    "TABLES",
+    "DESCRIBE",
+    "DESC",
+    "AND",
+    "OR",
+    "ORDER",
+    "BY",
+    "ASC",
+    "LIMIT",
+    "OFFSET",
+    "BETWEEN",
+    "COUNT",
+    "NOT",
+    "NULL",
+    "SET",
+    "KEY",
+    "BEGIN",
+    "COMMIT",
+    "ROLLBACK",
+    "INT",
+    "INTEGER",
+    "I64",
+    "U64",
+    "UINT",
+    "FLOAT",
+    "F64",
+    "REAL",
+    "STRING",
+    "TEXT",
+    "STR",
+    "BOOL",
+    "BOOLEAN",
+    "BYTES",
+    "BLOB",
+    "HELP",
+    "CLEAR",
+    "EXIT",
+    "QUIT",
+    "I8",
+    "I16",
+    "I32",
+    "I128",
+    "U8",
+    "U16",
+    "U32",
+    "U128",
+    "CHAR",
+    "UNIT",
+    "STR_KEY",
+    "BYTES_KEY",
+    "F32",
+    ".tables",
+    ".open",
+    ".info",
+    ".compact",
+    ".help",
+];
 
 impl Completer for CommandCompleter {
     type Candidate = KeywordCandidate;
@@ -121,7 +171,7 @@ impl Completer for CommandCompleter {
         _ctx: &Context<'_>,
     ) -> Result<(usize, Vec<KeywordCandidate>)> {
         let line_bytes = line.as_bytes();
-        if pos > line_bytes.len() {
+        if !line.is_char_boundary(pos) {
             return Ok((0, vec![]));
         }
 
@@ -143,16 +193,14 @@ impl Completer for CommandCompleter {
             return Ok((pos, vec![]));
         }
 
-        let current_upper = current_word.to_uppercase();
-
-        let matches: Vec<KeywordCandidate> = self
-            .keywords
+        let matches = KEYWORDS
             .iter()
+            .copied()
             .filter(|kw| {
-                let kw_upper = kw.to_uppercase();
-                kw_upper.starts_with(&current_upper) && kw_upper != current_upper
+                kw.len() > current_word.len()
+                    && kw[..current_word.len()].eq_ignore_ascii_case(current_word)
             })
-            .map(|kw| KeywordCandidate(kw.clone()))
+            .map(KeywordCandidate)
             .collect();
 
         Ok((start, matches))
@@ -160,14 +208,14 @@ impl Completer for CommandCompleter {
 }
 
 #[derive(Debug)]
-pub struct KeywordCandidate(String);
+pub struct KeywordCandidate(&'static str);
 
 impl Candidate for KeywordCandidate {
     fn display(&self) -> &str {
-        &self.0
+        self.0
     }
 
     fn replacement(&self) -> &str {
-        &self.0
+        self.0
     }
 }

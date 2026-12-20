@@ -1,62 +1,46 @@
-/// 数据类型（用于 CREATE TABLE）
-#[derive(Debug, Clone, PartialEq)]
-pub enum DataType {
-    // 键类型
-    I32,
-    I64,
-    U32,
-    U64,
-    Bool,
-    String_,
-    Str,    // &str   (redb 4.x Key)
-    BytesK, // &[u8]  (redb 4.x Key)
-    // 仅值类型
-    F32,
-    F64,
-    Bytes, // &[u8] Value
+use redb::{TypeName, Value};
+
+macro_rules! data_types {
+    ($($variant:ident: $ty:ty => $($alias:literal)|+),+ $(,)?) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum DataType { $($variant),+ }
+
+        impl DataType {
+            pub fn from_str(s: &str) -> Option<Self> {
+                match s.to_ascii_uppercase().as_str() {
+                    $($($alias)|+ => Some(Self::$variant),)+
+                    _ => None,
+                }
+            }
+
+            pub fn type_name(self) -> TypeName {
+                match self {
+                    $(Self::$variant => <$ty as Value>::type_name(),)+
+                }
+            }
+        }
+    };
 }
 
-impl DataType {
-    /// 从 SQL 类型名解析
-    pub fn from_str(s: &str) -> Option<Self> {
-        match s.to_uppercase().as_str() {
-            "I32" | "INT32" => Some(DataType::I32),
-            "I64" | "INT" | "INTEGER" | "INT64" => Some(DataType::I64),
-            "U32" | "UINT32" => Some(DataType::U32),
-            "U64" | "UINT" | "UINT64" => Some(DataType::U64),
-            "F32" | "FLOAT32" => Some(DataType::F32),
-            "F64" | "FLOAT" | "FLOAT64" | "REAL" => Some(DataType::F64),
-            "BOOL" | "BOOLEAN" => Some(DataType::Bool),
-            "STRING" | "TEXT" | "STR" => Some(DataType::String_),
-            "STR_KEY" | "STRKEY" => Some(DataType::Str),
-            "BYTES" | "BLOB" | "BINARY" => Some(DataType::Bytes),
-            "BYTES_KEY" | "BYTESKEY" | "BLOB_KEY" => Some(DataType::BytesK),
-            _ => None,
-        }
-    }
-
-    pub fn to_type_str(&self) -> &'static str {
-        match self {
-            DataType::I32 => "i32",
-            DataType::I64 => "i64",
-            DataType::U32 => "u32",
-            DataType::U64 => "u64",
-            DataType::F32 => "f32",
-            DataType::F64 => "f64",
-            DataType::Bool => "bool",
-            DataType::String_ => "String",
-            DataType::Str => "&str",
-            DataType::Bytes => "&[u8]",
-            DataType::BytesK => "&[u8]",
-        }
-    }
-
-    /// redb 4.x: 所有基础类型均可作为键
-    /// 仅 F32/F64 不能作为键（它们只实现了 Value，未实现 Key）
-    #[allow(dead_code)]
-    pub fn is_valid_key(&self) -> bool {
-        !matches!(self, DataType::F32 | DataType::F64)
-    }
+data_types! {
+    I8: i8 => "I8",
+    I16: i16 => "I16",
+    I32: i32 => "I32" | "INT32",
+    I64: i64 => "I64" | "INT" | "INTEGER" | "INT64",
+    I128: i128 => "I128",
+    U8: u8 => "U8",
+    U16: u16 => "U16",
+    U32: u32 => "U32" | "UINT32",
+    U64: u64 => "U64" | "UINT" | "UINT64",
+    U128: u128 => "U128",
+    F32: f32 => "F32" | "FLOAT32",
+    F64: f64 => "F64" | "FLOAT" | "FLOAT64" | "REAL",
+    Bool: bool => "BOOL" | "BOOLEAN",
+    Char: char => "CHAR",
+    Unit: () => "UNIT",
+    String_: String => "STRING" | "TEXT" | "STR",
+    Str: &str => "STR_KEY" | "STRKEY",
+    Bytes: &[u8] => "BYTES" | "BLOB" | "BINARY" | "BYTES_KEY" | "BYTESKEY" | "BLOB_KEY",
 }
 
 /// 字面量

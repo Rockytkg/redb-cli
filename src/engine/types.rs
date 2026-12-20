@@ -1,216 +1,352 @@
-//! 类型注册中心 —— 所有受支持 (键, 值) 类型组合的唯一权威来源。
+//! Adapts redb's typed API to a schema discovered at runtime.
 //!
-//! `for_all_table_types!`    — 全量组合，用于 SELECT / DESCRIBE（只读操作）。
-//! `for_all_owned_table_types!` — 自有类型子集，用于 INSERT / DELETE 的泛型分派。
-//!
-//! `&str` / `&[u8]` 键值因生命周期约束无法走泛型 `K: Key + 'static` 的写路径，
-//! 故在 INSERT / DELETE 中通过专用函数单独处理，此处不再列入自有类型宏。
-//! 两个宏合起来覆盖全部类型组合，新增类型需同步维护。
+//! The adapter is scoped to synchronous callbacks. Tables, guards and iterators
+//! must be dropped before the scope ends. The distinct slots also cover multimaps,
+//! where both the key and the value implement redb::Key.
 
-/// 全量类型组合 —— SELECT / DESCRIBE 使用。
-#[macro_export]
-macro_rules! for_all_table_types {
-    ($op:ident) => {
-        // ── &str 键 ──
-        $op!(&str, &str);
-        $op!(&str, i64);
-        $op!(&str, u64);
-        $op!(&str, f64);
-        $op!(&str, bool);
-        $op!(&str, &[u8]);
-        $op!(&str, i32);
-        $op!(&str, u32);
-        $op!(&str, f32);
-        $op!(&str, i128);
-        $op!(&str, u128);
-        $op!(&str, String);
-        $op!(&str, i16);
-        $op!(&str, u16);
-        $op!(&str, i8);
-        $op!(&str, u8);
+mod composite;
+use composite::Layout;
+use std::borrow::Cow;
+use std::cell::RefCell;
+use std::cmp::Ordering;
+use std::sync::{Arc, LazyLock};
 
-        // ── &[u8] 键 ──
-        $op!(&[u8], &[u8]);
-        $op!(&[u8], &str);
-        $op!(&[u8], i64);
-        $op!(&[u8], u64);
-        $op!(&[u8], String);
+use redb::{Key, TableError, TypeName, Value};
 
-        // ── String 键 ──
-        $op!(String, &str);
-        $op!(String, i64);
-        $op!(String, u64);
-        $op!(String, f64);
-        $op!(String, bool);
-        $op!(String, &[u8]);
-        $op!(String, i32);
-        $op!(String, u32);
-        $op!(String, f32);
-        $op!(String, i128);
-        $op!(String, u128);
-        $op!(String, String);
-        $op!(String, i16);
-        $op!(String, u16);
-        $op!(String, i8);
-        $op!(String, u8);
+use crate::error::{CliError, CliResult};
+use crate::parser::ast::{Condition, Literal};
 
-        // ── i64 键 ──
-        $op!(i64, &str);
-        $op!(i64, i64);
-        $op!(i64, u64);
-        $op!(i64, f64);
-        $op!(i64, bool);
-        $op!(i64, &[u8]);
-        $op!(i64, i32);
-        $op!(i64, u32);
-        $op!(i64, String);
-        $op!(i64, i128);
-        $op!(i64, i16);
-        $op!(i64, i8);
-        $op!(i64, f32);
-        $op!(i64, u8);
+type Comparator = fn(&[u8], &[u8]) -> Ordering;
 
-        // ── u64 键 ──
-        $op!(u64, &str);
-        $op!(u64, i64);
-        $op!(u64, u64);
-        $op!(u64, f64);
-        $op!(u64, bool);
-        $op!(u64, &[u8]);
-        $op!(u64, i32);
-        $op!(u64, u32);
-        $op!(u64, String);
-        $op!(u64, f32);
+struct Codec {
+    name: fn() -> TypeName,
+    width: fn() -> Option<usize>,
+    encode: for<'a> fn(&'a Literal) -> Option<Cow<'a, [u8]>>,
+    format: fn(&[u8]) -> String,
+    compare: Option<Comparator>,
+}
 
-        // ── i32 键 ──
-        $op!(i32, &str);
-        $op!(i32, i32);
-        $op!(i32, i64);
-        $op!(i32, u64);
-        $op!(i32, bool);
-        $op!(i32, String);
-
-        // ── u32 键 ──
-        $op!(u32, u32);
-        $op!(u32, &str);
-        $op!(u32, i64);
-        $op!(u32, u64);
-        $op!(u32, String);
-
-        // ── bool 键 ──
-        $op!(bool, bool);
-        $op!(bool, i64);
-        $op!(bool, &str);
-        $op!(bool, u64);
-        $op!(bool, String);
-
-        // ── i128 / u128 键 ──
-        $op!(i128, i128);
-        $op!(i128, &str);
-        $op!(u128, u128);
-        $op!(u128, &str);
-
-        // ── i16 / u16 / i8 / u8 键 ──
-        $op!(i16, i16);
-        $op!(i16, &str);
-        $op!(u16, u16);
-        $op!(i8, i8);
-        $op!(u8, u8);
+macro_rules! codec_registry {
+    ($($key:ty => $key_encode:expr, $key_format:expr;)* @
+     $($value:ty => $value_encode:expr, $value_format:expr;)*) => {
+        static CODECS: &[Codec] = &[
+            $(Codec { name: <$key>::type_name, width: <$key>::fixed_width,
+                encode: $key_encode, format: $key_format, compare: Some(<$key>::compare) },)*
+            $(Codec { name: <$value>::type_name, width: <$value>::fixed_width,
+                encode: $value_encode, format: $value_format, compare: None },)*
+        ];
     };
 }
 
-/// 自有类型组合 —— INSERT / DELETE 泛型分派使用。
-///
-/// 与 `for_all_table_types!` 相比，去掉了 `&str` 和 `&[u8]` 键/值组合
-///（这些组合需要专用函数处理，无法通过 `K: Key + 'static` 泛型路径）。
-#[macro_export]
-macro_rules! for_all_owned_table_types {
-    ($op:ident) => {
-        // ── String 键 ──
-        $op!(String, i64);
-        $op!(String, u64);
-        $op!(String, f64);
-        $op!(String, bool);
-        $op!(String, i32);
-        $op!(String, u32);
-        $op!(String, f32);
-        $op!(String, i128);
-        $op!(String, u128);
-        $op!(String, String);
-        $op!(String, i16);
-        $op!(String, u16);
-        $op!(String, i8);
-        $op!(String, u8);
-
-        // ── i64 键 ──
-        $op!(i64, i64);
-        $op!(i64, u64);
-        $op!(i64, f64);
-        $op!(i64, bool);
-        $op!(i64, i32);
-        $op!(i64, u32);
-        $op!(i64, String);
-        $op!(i64, i128);
-        $op!(i64, i16);
-        $op!(i64, i8);
-        $op!(i64, f32);
-        $op!(i64, u8);
-
-        // ── u64 键 ──
-        $op!(u64, i64);
-        $op!(u64, u64);
-        $op!(u64, f64);
-        $op!(u64, bool);
-        $op!(u64, i32);
-        $op!(u64, u32);
-        $op!(u64, String);
-        $op!(u64, f32);
-
-        // ── i32 键 ──
-        $op!(i32, i32);
-        $op!(i32, i64);
-        $op!(i32, u64);
-        $op!(i32, bool);
-        $op!(i32, String);
-
-        // ── u32 键 ──
-        $op!(u32, u32);
-        $op!(u32, i64);
-        $op!(u32, u64);
-        $op!(u32, String);
-
-        // ── bool 键 ──
-        $op!(bool, bool);
-        $op!(bool, i64);
-        $op!(bool, u64);
-        $op!(bool, String);
-
-        // ── i128 / u128 键 ──
-        $op!(i128, i128);
-        $op!(u128, u128);
-
-        // ── i16 / u16 / i8 / u8 键 ──
-        $op!(i16, i16);
-        $op!(u16, u16);
-        $op!(i8, i8);
-        $op!(u8, u8);
-    };
+fn literal_text(literal: &Literal) -> Cow<'_, str> {
+    match literal {
+        Literal::String(s) => Cow::Borrowed(s),
+        Literal::Int(i) => Cow::Owned(i.to_string()),
+        Literal::Float(f) => Cow::Owned(f.to_string()),
+        Literal::Null => Cow::Borrowed(""),
+    }
 }
 
-/// Multimap 类型组合。
-#[macro_export]
-macro_rules! for_all_multimap_types {
-    ($op:ident) => {
-        $op!(&str, &str);
-        $op!(String, &str);
-        $op!(i64, &str);
-        $op!(i64, i64);
-        $op!(&str, i64);
-        $op!(String, i64);
-        $op!(u64, u64);
-        $op!(u64, &str);
-        $op!(i64, &[u8]);
-        $op!(String, String);
-        $op!(&str, &[u8]);
+fn number<T>(literal: &Literal) -> Option<Cow<'_, [u8]>>
+where
+    T: Value,
+    for<'a> T: Value<SelfType<'a> = T> + 'a,
+    T: std::str::FromStr,
+{
+    let value = literal_text(literal).parse::<T>().ok()?;
+    let serialized = T::as_bytes(&value);
+    Some(Cow::Owned(serialized.as_ref().to_vec()))
+}
+
+fn display<T: Value + 'static>(bytes: &[u8]) -> String
+where
+    for<'a> T::SelfType<'a>: std::fmt::Display,
+{
+    T::from_bytes(bytes).to_string()
+}
+
+fn text(literal: &Literal) -> Option<Cow<'_, [u8]>> {
+    Some(match literal_text(literal) {
+        Cow::Borrowed(s) => Cow::Borrowed(s.as_bytes()),
+        Cow::Owned(s) => Cow::Owned(s.into_bytes()),
+    })
+}
+
+fn bytes(literal: &Literal) -> Option<Cow<'_, [u8]>> {
+    if let Literal::String(s) = literal {
+        if let Some(hex) = s.strip_prefix("0x") {
+            if hex.len() % 2 != 0 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return None;
+            }
+            return (0..hex.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&hex[i..i + 2], 16))
+                .collect::<Result<Vec<_>, _>>()
+                .ok()
+                .map(Cow::Owned);
+        }
+    }
+    text(literal)
+}
+
+fn boolean(literal: &Literal) -> Option<Cow<'_, [u8]>> {
+    let text = literal_text(literal);
+    let value = match text.to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" => true,
+        "false" | "0" | "no" => false,
+        _ => return None,
     };
+    Some(Cow::Owned(bool::as_bytes(&value).to_vec()))
+}
+
+fn unit(literal: &Literal) -> Option<Cow<'_, [u8]>> {
+    matches!(literal, Literal::Null).then_some(Cow::Borrowed(&[]))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8] = b"0123456789abcdef";
+    let mut result = String::with_capacity(2 + bytes.len().saturating_mul(2));
+    result.push_str("0x");
+    for &byte in bytes {
+        result.push(DIGITS[(byte >> 4) as usize] as char);
+        result.push(DIGITS[(byte & 15) as usize] as char);
+    }
+    result
+}
+
+codec_registry! {
+    i8 => number::<i8>, display::<i8>;
+    i16 => number::<i16>, display::<i16>;
+    i32 => number::<i32>, display::<i32>;
+    i64 => number::<i64>, display::<i64>;
+    i128 => number::<i128>, display::<i128>;
+    u8 => number::<u8>, display::<u8>;
+    u16 => number::<u16>, display::<u16>;
+    u32 => number::<u32>, display::<u32>;
+    u64 => number::<u64>, display::<u64>;
+    u128 => number::<u128>, display::<u128>;
+    bool => boolean, display::<bool>;
+    char => number::<char>, display::<char>;
+    () => unit, |_| "()".into();
+    &str => text, display::<&str>;
+    String => text, display::<&str>;
+    &[u8] => bytes, hex;
+    @
+    f32 => number::<f32>, display::<f32>;
+    f64 => number::<f64>, display::<f64>;
+}
+
+#[derive(Clone)]
+pub struct Column {
+    name: TypeName,
+    width: Option<usize>,
+    codec: Option<&'static Codec>,
+    layout: Option<Arc<Layout>>,
+}
+
+impl Column {
+    pub fn new(name: TypeName) -> Self {
+        static NAMED: LazyLock<Vec<(TypeName, &Codec)>> =
+            LazyLock::new(|| CODECS.iter().map(|codec| ((codec.name)(), codec)).collect());
+        let codec = NAMED
+            .iter()
+            .find_map(|(known, codec)| (*known == name).then_some(*codec));
+        let layout = if codec.is_none() && name != TypeName::new(name.name()) {
+            Layout::parse(name.name(), 0).map(Arc::new)
+        } else {
+            None
+        };
+        Self {
+            name,
+            width: codec.and_then(|codec| (codec.width)()),
+            codec,
+            layout,
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        self.name.name()
+    }
+
+    pub fn width(&self) -> Option<usize> {
+        self.width
+    }
+
+    pub fn is_key(&self) -> bool {
+        self.codec.and_then(|codec| codec.compare).is_some()
+    }
+
+    pub fn encode<'a>(&self, literal: &'a Literal) -> CliResult<Cow<'a, [u8]>> {
+        let codec = self
+            .codec
+            .ok_or_else(|| CliError::UnsupportedType(self.name().into()))?;
+        (codec.encode)(literal)
+            .ok_or_else(|| CliError::InvalidValue(format!("{literal} 无法转换为 {}", self.name())))
+    }
+
+    pub fn format(&self, bytes: &[u8], raw: bool) -> String {
+        if raw {
+            return hex(bytes);
+        }
+        if let Some(codec) = self.codec {
+            return (codec.format)(bytes);
+        }
+        self.layout
+            .as_ref()
+            .and_then(|layout| layout.format(bytes))
+            .unwrap_or_else(|| hex(bytes))
+    }
+}
+
+#[derive(Clone)]
+pub struct Schema {
+    pub key: Column,
+    pub value: Column,
+}
+
+impl Schema {
+    pub fn new(key: TypeName, value: TypeName) -> Self {
+        Self {
+            key: Column::new(key),
+            value: Column::new(value),
+        }
+    }
+
+    pub fn probe() -> Self {
+        Self::new(<()>::type_name(), <()>::type_name())
+    }
+
+    // A type mismatch carries the real TypeNames. For an opaque type, redb
+    // additionally reports the on-disk width when our initial width differs.
+    pub fn access<T>(&self, mut operation: impl FnMut(&Self) -> CliResult<T>) -> CliResult<T> {
+        let mut schema = self.clone();
+        for _ in 0..3 {
+            match schema.scoped(|| operation(&schema)) {
+                Err(CliError::Table(TableError::TypeDefinitionChanged {
+                    name,
+                    width,
+                    alignment,
+                })) => {
+                    let mut changed = false;
+                    for column in [&mut schema.key, &mut schema.value] {
+                        if column.codec.is_none() && column.name == name && column.width != width {
+                            column.width = width;
+                            changed = true;
+                        }
+                    }
+                    if !changed {
+                        return Err(TableError::TypeDefinitionChanged {
+                            name,
+                            width,
+                            alignment,
+                        }
+                        .into());
+                    }
+                }
+                result => return result,
+            }
+        }
+        Err(CliError::Engine("无法确定表的定长编码。".into()))
+    }
+
+    pub fn scoped<T>(&self, f: impl FnOnce() -> T) -> T {
+        SCHEMA.with(|slot| {
+            let previous = slot.replace(Some(self.clone()));
+            struct Restore<'a>(&'a RefCell<Option<Schema>>, Option<Schema>);
+            impl Drop for Restore<'_> {
+                fn drop(&mut self) {
+                    self.0.replace(self.1.take());
+                }
+            }
+            let _restore = Restore(slot, previous);
+            f()
+        })
+    }
+}
+
+thread_local! {
+    static SCHEMA: RefCell<Option<Schema>> = const { RefCell::new(None) };
+}
+
+pub fn discovered_schema<T>(probe: Result<T, TableError>) -> CliResult<Schema> {
+    match probe {
+        Err(TableError::TableTypeMismatch { key, value, .. }) => Ok(Schema::new(key, value)),
+        Err(TableError::TableDoesNotExist(name)) => Err(CliError::TableNotFound(name)),
+        Err(error) => Err(error.into()),
+        Ok(_) => Ok(Schema::probe()),
+    }
+}
+
+#[derive(Debug)]
+pub struct Raw<const IS_KEY: bool>;
+pub type RawKey = Raw<true>;
+pub type RawValue = Raw<false>;
+
+impl<const IS_KEY: bool> Raw<IS_KEY> {
+    fn column<T>(f: impl FnOnce(&Column) -> T) -> T {
+        SCHEMA.with(|slot| {
+            let schema = slot.borrow();
+            let schema = schema.as_ref().expect("redb codec scope");
+            f(if IS_KEY { &schema.key } else { &schema.value })
+        })
+    }
+}
+
+impl<const IS_KEY: bool> Value for Raw<IS_KEY> {
+    type SelfType<'a> = &'a [u8];
+    type AsBytes<'a> = &'a [u8];
+
+    fn fixed_width() -> Option<usize> {
+        Self::column(Column::width)
+    }
+
+    fn from_bytes<'a>(data: &'a [u8]) -> &'a [u8]
+    where
+        Self: 'a,
+    {
+        data
+    }
+
+    fn as_bytes<'a, 'b: 'a>(value: &'a &'b [u8]) -> &'a [u8]
+    where
+        Self: 'b,
+    {
+        value
+    }
+
+    fn type_name() -> TypeName {
+        Self::column(|column| column.name.clone())
+    }
+}
+
+impl<const IS_KEY: bool> Key for Raw<IS_KEY> {
+    fn compare(a: &[u8], b: &[u8]) -> Ordering {
+        Self::column(|column| {
+            let compare = column
+                .codec
+                .and_then(|codec| codec.compare)
+                .expect("only known key types may use bounded traversal or mutation");
+            compare(a, b)
+        })
+    }
+}
+
+pub fn ensure_key(column: &str) -> CliResult<()> {
+    if column.eq_ignore_ascii_case("key") || column == "键" {
+        Ok(())
+    } else {
+        Err(CliError::Engine(format!("仅支持键列，收到 '{column}'。")))
+    }
+}
+
+pub fn condition_column(condition: &Condition) -> &str {
+    match condition {
+        Condition::Equals(c, _)
+        | Condition::NotEquals(c, _)
+        | Condition::GreaterThan(c, _)
+        | Condition::GreaterEquals(c, _)
+        | Condition::LessThan(c, _)
+        | Condition::LessEquals(c, _)
+        | Condition::Between(c, _, _) => c,
+    }
 }

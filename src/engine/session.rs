@@ -19,28 +19,22 @@ impl Session {
         }
     }
 
-    /// 打开已有 redb 数据库文件
     pub fn open(&mut self, path: &str) -> CliResult<()> {
-        self.close()?;
-        let db = Database::open(path)?;
-        self.path = Some(PathBuf::from(path));
-        self.db = Some(db);
-        println!("已连接到: {}", self.filename());
+        self.ensure_idle()?;
+        if self.path.as_deref() != Some(std::path::Path::new(path)) {
+            let db = Database::create(path)?;
+            self.path = Some(PathBuf::from(path));
+            self.db = Some(db);
+        }
+        println!("已连接到 {}", self.filename());
         Ok(())
     }
 
-    /// 创建新的 redb 数据库文件
-    pub fn create(&mut self, path: &str) -> CliResult<()> {
-        self.close()?;
-        let db = Database::create(path)?;
-        self.path = Some(PathBuf::from(path));
-        self.db = Some(db);
-        println!("已创建并连接: {}", self.filename());
+    fn ensure_idle(&self) -> CliResult<()> {
+        if self.has_active_write() {
+            return Err(CliError::Engine("请先 COMMIT 或 ROLLBACK。".into()));
+        }
         Ok(())
-    }
-
-    pub fn is_open(&self) -> bool {
-        self.db.is_some()
     }
 
     pub fn db(&self) -> CliResult<&Database> {
@@ -48,6 +42,7 @@ impl Session {
     }
 
     pub fn db_mut(&mut self) -> CliResult<&mut Database> {
+        self.ensure_idle()?;
         self.db.as_mut().ok_or(CliError::NoDatabase)
     }
 
@@ -69,12 +64,6 @@ impl Session {
             .unwrap_or("unknown")
     }
 
-    /// 获取文件路径字符串
-    #[allow(dead_code)]
-    pub fn path_str(&self) -> Option<&str> {
-        self.path.as_ref().and_then(|p| p.to_str())
-    }
-
     /// 开始写事务 (由 BEGIN 触发)
     pub fn begin_write(&mut self) -> CliResult<()> {
         if self.write_txn.is_some() {
@@ -87,6 +76,19 @@ impl Session {
         self.write_txn = Some(txn);
         println!("写事务已开始。");
         Ok(())
+    }
+
+    pub fn write<T>(
+        &self,
+        operation: impl FnOnce(&WriteTransaction) -> CliResult<T>,
+    ) -> CliResult<T> {
+        if let Some(txn) = self.active_write() {
+            return operation(txn);
+        }
+        let txn = self.db()?.begin_write()?;
+        let result = operation(&txn)?;
+        txn.commit()?;
+        Ok(result)
     }
 
     pub fn commit(&mut self) -> CliResult<()> {
@@ -121,7 +123,7 @@ impl Session {
 
     pub fn close(&mut self) -> CliResult<()> {
         if let Some(txn) = self.write_txn.take() {
-            let _ = txn.abort();
+            txn.abort()?;
         }
         self.db = None;
         self.path = None;

@@ -28,13 +28,10 @@ impl Repl {
     pub fn open_on_start(&mut self, path: &str) -> bool {
         match self.session.open(path) {
             Ok(()) => true,
-            Err(_) => match self.session.create(path) {
-                Ok(()) => true,
-                Err(e) => {
-                    eprintln!("打开文件错误 '{}': {}", path, e);
-                    false
-                }
-            },
+            Err(error) => {
+                eprintln!("打开文件错误 '{path}'，{error}");
+                false
+            }
         }
     }
 
@@ -53,12 +50,12 @@ impl Repl {
 
             match self.editor.readline(&current_prompt) {
                 Ok(line) => {
-                    let line = line.trim().to_string();
+                    let line = line.trim();
                     if line.is_empty() {
                         continue;
                     }
-                    self.editor.add_history_entry(&line).ok();
-                    self.process_line(&line);
+                    self.editor.add_history_entry(line).ok();
+                    self.process_line(line);
                 }
                 Err(ReadlineError::Interrupted) => {
                     println!("^C");
@@ -78,28 +75,8 @@ impl Repl {
     }
 
     fn process_line(&mut self, line: &str) {
-        let line = line.trim();
-        if line.is_empty() {
-            return;
-        }
-
         if line.starts_with('.') {
             self.process_dot_command(line);
-            return;
-        }
-
-        let upper = line.to_uppercase();
-        if upper == "EXIT" || upper == "QUIT" || upper == "EXIT;" || upper == "QUIT;" {
-            println!("再见！");
-            self.running = false;
-            return;
-        }
-        if upper == "CLEAR" || upper == "CLEAR;" {
-            print!("\x1b[2J\x1b[1;1H");
-            return;
-        }
-        if upper == "HELP" || upper == "HELP;" {
-            Executor::print_help_static();
             return;
         }
 
@@ -127,53 +104,19 @@ impl Repl {
     }
 
     fn process_dot_command(&mut self, line: &str) {
-        let parts: Vec<&str> = line.splitn(2, ' ').collect();
-        let cmd = parts[0].to_lowercase();
-        let arg = parts.get(1).map(|s| s.trim()).unwrap_or("");
-
-        match cmd.as_str() {
-            ".open" => {
-                if arg.is_empty() {
-                    eprintln!("用法: .open <文件路径>");
-                } else {
-                    let _ = self.session.open(arg);
-                }
-            }
-            ".info" | ".tables" => {
-                if !self.session.is_open() {
-                    eprintln!("未打开数据库。");
-                    return;
-                }
-                if let Ok(db) = self.session.db() {
-                    let r = if cmd == ".info" {
-                        crate::engine::meta::execute_info(db)
-                    } else {
-                        crate::engine::meta::execute_show_tables(db)
-                    };
-                    if let Ok(r) = r {
-                        println!("{}", crate::engine::display::render_table(&r));
-                    }
-                }
-            }
-            ".compact" => {
-                if !self.session.is_open() {
-                    eprintln!("未打开数据库。");
-                    return;
-                }
-                match self.session.db_mut() {
-                    Ok(db) => match crate::engine::meta::execute_compact(db) {
-                        Ok(r) => println!("{}", crate::engine::display::render_table(&r)),
-                        Err(e) => eprintln!("压缩错误: {}", e),
-                    },
-                    Err(e) => eprintln!("错误: {}", e),
-                }
-            }
-            ".help" => {
-                Executor::print_help_static();
-            }
-            _ => {
-                eprintln!("未知命令: {}。输入 .help 查看可用命令。", cmd);
-            }
+        let (cmd, arg) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+        let output_mode = crate::parser::ast::OutputMode::Table;
+        let stmt = match cmd.to_ascii_lowercase().as_str() {
+            ".open" if !arg.trim().is_empty() => Statement::DotOpen(arg.trim().into()),
+            ".open" => return eprintln!("用法 .open <文件路径>"),
+            ".tables" => Statement::ShowTables { output_mode },
+            ".info" => Statement::DotInfo { output_mode },
+            ".compact" => Statement::DotCompact { output_mode },
+            ".help" => Statement::DotHelp,
+            _ => return eprintln!("未知命令 {cmd}。输入 .help 查看可用命令。"),
+        };
+        if let Err(error) = Executor::execute(&mut self.session, &stmt) {
+            eprintln!("错误 {error}");
         }
     }
 }

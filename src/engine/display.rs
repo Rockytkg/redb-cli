@@ -2,6 +2,22 @@ use crate::engine::query::QueryResult;
 use crate::parser::ast::OutputMode;
 use unicode_width::UnicodeWidthStr;
 
+/// Keep newlines and terminal control codes inside a single display cell.
+pub fn cell(value: String) -> String {
+    if !value.chars().any(char::is_control) {
+        return value;
+    }
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        if ch.is_control() {
+            out.extend(ch.escape_debug());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 pub fn render_result(result: &QueryResult, mode: OutputMode) -> String {
     match mode {
         OutputMode::Table => render_table(result),
@@ -96,7 +112,10 @@ pub fn render_vertical(result: &QueryResult) -> String {
         ));
         for (column_index, column) in result.columns.iter().enumerate() {
             let value = row.get(column_index).map(String::as_str).unwrap_or("");
-            out.push_str(&" ".repeat(label_width.saturating_sub(display_width(column))));
+            out.extend(std::iter::repeat_n(
+                ' ',
+                label_width.saturating_sub(display_width(column)),
+            ));
             out.push_str(column);
             out.push_str(": ");
             out.push_str(value);
@@ -114,7 +133,10 @@ fn display_width(s: &str) -> usize {
 fn push_cell(out: &mut String, value: &str, width: usize) {
     out.push(' ');
     out.push_str(value);
-    out.push_str(&" ".repeat(width.saturating_sub(display_width(value)) + 1));
+    out.extend(std::iter::repeat_n(
+        ' ',
+        width.saturating_sub(display_width(value)) + 1,
+    ));
     out.push('|');
 }
 

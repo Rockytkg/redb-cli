@@ -2,7 +2,7 @@ use crate::engine::ddl;
 use crate::engine::display::render_result;
 use crate::engine::meta;
 use crate::engine::mutate;
-use crate::engine::query;
+use crate::engine::query::{self, Snapshot};
 use crate::engine::session::Session;
 use crate::error::CliResult;
 use crate::parser::ast::Statement;
@@ -11,64 +11,35 @@ pub struct Executor;
 
 impl Executor {
     pub fn execute(session: &mut Session, stmt: &Statement) -> CliResult<()> {
-        match stmt {
-            Statement::DotOpen(path) => {
-                session.open(path)?;
-                Ok(())
-            }
-            Statement::DotInfo { output_mode } => {
-                let db = session.db()?;
-                let r = meta::execute_info(db)?;
-                println!("{}", render_result(&r, *output_mode));
-                Ok(())
-            }
+        let snapshot = || Snapshot::new(session.db()?, session.active_write());
+        let (result, mode) = match stmt {
+            Statement::DotOpen(path) => return session.open(path),
+            Statement::DotInfo { output_mode } => (
+                meta::execute_info(session.db()?, session.active_write())?,
+                output_mode,
+            ),
             Statement::DotCompact { output_mode } => {
-                let db = session.db_mut()?;
-                let r = meta::execute_compact(db)?;
-                println!("{}", render_result(&r, *output_mode));
-                Ok(())
-            }
-            Statement::DotHelp => {
-                Self::print_help_static();
-                Ok(())
+                (meta::execute_compact(session.db_mut()?)?, output_mode)
             }
             Statement::ShowTables { output_mode } => {
-                let db = session.db()?;
-                let r = meta::execute_show_tables(db)?;
-                println!("{}", render_result(&r, *output_mode));
-                Ok(())
+                (meta::execute_show_tables(&snapshot()?)?, output_mode)
             }
             Statement::Describe { table, output_mode } => {
-                let db = session.db()?;
-                let r = query::execute_describe(db, table)?;
-                println!("{}", render_result(&r, *output_mode));
-                Ok(())
+                (query::execute_describe(&snapshot()?, table)?, output_mode)
             }
             Statement::CreateTable {
                 name,
                 key_type,
                 value_type,
                 output_mode,
-            } => {
-                let r = if let Some(txn) = session.active_write() {
-                    ddl::execute_create_table_in_txn(txn, name, key_type, value_type)?
-                } else {
-                    let db = session.db()?;
-                    ddl::execute_create_table(db, name, key_type, value_type)?
-                };
-                println!("{}", render_result(&r, *output_mode));
-                Ok(())
-            }
-            Statement::DropTable { name, output_mode } => {
-                let r = if let Some(txn) = session.active_write() {
-                    ddl::execute_drop_table_in_txn(txn, name)?
-                } else {
-                    let db = session.db()?;
-                    ddl::execute_drop_table(db, name)?
-                };
-                println!("{}", render_result(&r, *output_mode));
-                Ok(())
-            }
+            } => (
+                session.write(|txn| ddl::create_table(txn, name, key_type, value_type))?,
+                output_mode,
+            ),
+            Statement::DropTable { name, output_mode } => (
+                session.write(|txn| ddl::drop_table(txn, name))?,
+                output_mode,
+            ),
             Statement::Select {
                 table,
                 condition,
@@ -77,62 +48,50 @@ impl Executor {
                 offset,
                 count_only,
                 output_mode,
-            } => {
-                let db = session.db()?;
-                let r = query::execute_select(
-                    db,
+            } => (
+                query::select(
+                    &snapshot()?,
                     table,
                     condition.as_ref(),
                     order_by.as_ref(),
                     *limit,
                     *offset,
                     *count_only,
-                )?;
-                println!("{}", render_result(&r, *output_mode));
-                Ok(())
-            }
+                )?,
+                output_mode,
+            ),
             Statement::Insert {
                 table,
                 key,
                 value,
                 output_mode,
-            } => {
-                let r = if let Some(txn) = session.active_write() {
-                    mutate::execute_insert_in_txn(txn, table, key, value)?
-                } else {
-                    let db = session.db()?;
-                    mutate::execute_insert(db, table, key, value)?
-                };
-                println!("{}", render_result(&r, *output_mode));
-                Ok(())
-            }
+            } => (
+                session.write(|txn| mutate::insert(txn, table, key, value))?,
+                output_mode,
+            ),
             Statement::Delete {
                 table,
                 condition,
                 output_mode,
-            } => {
-                let r = if let Some(txn) = session.active_write() {
-                    mutate::execute_delete_in_txn(txn, table, condition)?
-                } else {
-                    let db = session.db()?;
-                    mutate::execute_delete(db, table, condition)?
-                };
-                println!("{}", render_result(&r, *output_mode));
-                Ok(())
-            }
-            Statement::Begin => session.begin_write(),
-            Statement::Commit => session.commit(),
-            Statement::Rollback => session.rollback(),
-            Statement::Help => {
+            } => (
+                session.write(|txn| mutate::delete(txn, table, condition))?,
+                output_mode,
+            ),
+            Statement::Begin => return session.begin_write(),
+            Statement::Commit => return session.commit(),
+            Statement::Rollback => return session.rollback(),
+            Statement::Help | Statement::DotHelp => {
                 Self::print_help_static();
-                Ok(())
+                return Ok(());
             }
             Statement::Clear => {
                 print!("\x1b[2J\x1b[1;1H");
-                Ok(())
+                return Ok(());
             }
-            Statement::Exit => Ok(()),
-        }
+            Statement::Exit => return Ok(()),
+        };
+        println!("{}", render_result(&result, *mode));
+        Ok(())
     }
 
     pub fn print_help_static() {
@@ -144,6 +103,7 @@ redb-cli — 类 SQL 语法的 redb 嵌入式数据库命令行工具 (redb 4.x)
   .open <路径>            打开（自动创建）redb 数据库文件
   .info                   显示数据库统计信息
   .tables                 列出所有表（等同 SHOW TABLES）
+  .compact                压缩数据库（事务外）
   .help                   显示本帮助
 
 表管理 (DDL):
@@ -168,10 +128,10 @@ redb-cli — 类 SQL 语法的 redb 嵌入式数据库命令行工具 (redb 4.x)
 支持的数据类型 (redb 4.x):
   ┌─ 键类型（均可作为 Key）─────────────────┐
   │ I32, I64, U32, U64, I16, U16, I8, U8  │
-  │ I128, U128, BOOL, STRING              │
+  │ I128, U128, BOOL, STRING, CHAR, UNIT  │
   │ STR_KEY(&str), BYTES_KEY(&[u8])       │
   ├─ 仅值类型（不能作为键）─────────────────┤
-  │ F32, F64(FLOAT), BYTES / BLOB         │
+  │ F32, F64(FLOAT)                       │
   └────────────────────────────────────────┘
 
 事务命令:

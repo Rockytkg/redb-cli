@@ -1,6 +1,5 @@
 /// Token types produced by the lexer.
 #[derive(Debug, Clone, PartialEq)]
-#[allow(dead_code)]
 pub enum Token {
     // Keywords
     Select,
@@ -22,7 +21,6 @@ pub enum Token {
     Order,
     By,
     Asc,
-    Desc_,
     Limit,
     Offset,
     Between,
@@ -68,70 +66,27 @@ pub enum Token {
     Eof,
 }
 
-impl Token {
-    #[allow(dead_code)]
-    pub fn is_keyword(&self, s: &str) -> bool {
-        matches!(
-            (self, s.to_uppercase().as_str()),
-            (Token::Select, "SELECT")
-                | (Token::From, "FROM")
-                | (Token::Where, "WHERE")
-                | (Token::Insert, "INSERT")
-                | (Token::Into, "INTO")
-                | (Token::Values, "VALUES")
-                | (Token::Delete, "DELETE")
-                | (Token::Create, "CREATE")
-                | (Token::Drop, "DROP")
-                | (Token::Table, "TABLE")
-                | (Token::Show, "SHOW")
-                | (Token::Tables, "TABLES")
-                | (Token::Describe, "DESCRIBE")
-                | (Token::Desc, "DESC")
-                | (Token::And, "AND")
-                | (Token::Order, "ORDER")
-                | (Token::By, "BY")
-                | (Token::Asc, "ASC")
-                | (Token::Desc_, "DESC")
-                | (Token::Limit, "LIMIT")
-                | (Token::Offset, "OFFSET")
-                | (Token::Between, "BETWEEN")
-                | (Token::Count, "COUNT")
-                | (Token::Not, "NOT")
-                | (Token::Null, "NULL")
-                | (Token::Help, "HELP")
-                | (Token::Clear, "CLEAR")
-                | (Token::Exit, "EXIT")
-                | (Token::Quit, "QUIT")
-                | (Token::Begin, "BEGIN")
-                | (Token::Commit, "COMMIT")
-                | (Token::Rollback, "ROLLBACK")
-                | (Token::Compact, "COMPACT")
-        )
-    }
-}
-
 /// Lexer: converts a SQL string into a stream of tokens.
-pub struct Lexer {
-    input: Vec<char>,
+pub struct Lexer<'a> {
+    input: &'a str,
     pos: usize,
 }
 
-impl Lexer {
-    pub fn new(input: &str) -> Self {
-        Lexer {
-            input: input.chars().collect(),
-            pos: 0,
-        }
+impl<'a> Lexer<'a> {
+    pub fn new(input: &'a str) -> Self {
+        Lexer { input, pos: 0 }
     }
 
     fn current(&self) -> Option<char> {
-        self.input.get(self.pos).copied()
+        self.input[self.pos..].chars().next()
     }
     fn advance(&mut self) {
-        self.pos += 1;
+        if let Some(ch) = self.current() {
+            self.pos += ch.len_utf8();
+        }
     }
     fn peek(&self) -> Option<char> {
-        self.input.get(self.pos + 1).copied()
+        self.input[self.pos..].chars().nth(1)
     }
 
     fn skip_whitespace(&mut self) {
@@ -162,12 +117,12 @@ impl Lexer {
                 break;
             }
         }
-        let word: String = self.input[start..self.pos].iter().collect();
-        Self::match_keyword(&word)
+        let word = &self.input[start..self.pos];
+        Self::match_keyword(word)
     }
 
     fn match_keyword(word: &str) -> Token {
-        match word.to_uppercase().as_str() {
+        match word.to_ascii_uppercase().as_str() {
             "SELECT" => Token::Select,
             "FROM" => Token::From,
             "WHERE" => Token::Where,
@@ -215,6 +170,11 @@ impl Lexer {
         while let Some(ch) = self.current() {
             if ch == quote {
                 self.advance();
+                if self.current() == Some(quote) {
+                    s.push(quote);
+                    self.advance();
+                    continue;
+                }
                 return Ok(Token::StringLit(s));
             }
             if ch == '\\' {
@@ -243,7 +203,7 @@ impl Lexer {
         Err("Unterminated string literal".to_string())
     }
 
-    fn read_number(&mut self) -> Token {
+    fn read_number(&mut self) -> Result<Token, String> {
         let start = self.pos;
         let mut is_float = false;
         if self.current() == Some('-') {
@@ -259,11 +219,21 @@ impl Lexer {
                 break;
             }
         }
-        let num: String = self.input[start..self.pos].iter().collect();
+        let num = &self.input[start..self.pos];
         if is_float {
-            Token::FloatLit(num.parse().unwrap_or(0.0))
+            num.parse::<f64>()
+                .ok()
+                .filter(|n| n.is_finite())
+                .map(Token::FloatLit)
+                .ok_or_else(|| format!("无效浮点数 {num}"))
         } else {
-            Token::IntLit(num.parse().unwrap_or(0))
+            match num.parse::<i64>() {
+                Ok(value) => Ok(Token::IntLit(value)),
+                Err(_) if num.parse::<i128>().is_ok() || num.parse::<u128>().is_ok() => {
+                    Ok(Token::StringLit(num.to_owned()))
+                }
+                Err(_) => Err(format!("无效整数 {num}")),
+            }
         }
     }
 
@@ -277,7 +247,7 @@ impl Lexer {
                 break;
             }
         }
-        let cmd: String = self.input[start..self.pos].iter().collect();
+        let cmd = &self.input[start..self.pos];
         match cmd.to_lowercase().as_str() {
             "open" => Token::DotOpen,
             "info" => Token::DotInfo,
@@ -367,14 +337,18 @@ impl Lexer {
                 }
             }
             '\'' | '"' => self.read_string(),
+            '`' => match self.read_string()? {
+                Token::StringLit(name) if !name.is_empty() => Ok(Token::Ident(name)),
+                _ => Err("表名不能为空".into()),
+            },
             c if c.is_alphabetic() || c == '_' => Ok(self.read_ident_or_keyword()),
-            c if c.is_ascii_digit() || c == '-' => Ok(self.read_number()),
+            c if c.is_ascii_digit() || c == '-' => self.read_number(),
             _ => Err(format!("Unexpected character: '{}'", ch)),
         }
     }
 }
 
-impl Iterator for Lexer {
+impl Iterator for Lexer<'_> {
     type Item = Result<Token, String>;
     fn next(&mut self) -> Option<Self::Item> {
         match self.next_token_internal() {
@@ -385,7 +359,7 @@ impl Iterator for Lexer {
     }
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn tokenize(input: &str) -> Result<Vec<Token>, String> {
     Lexer::new(input).collect()
 }
@@ -393,6 +367,23 @@ pub fn tokenize(input: &str) -> Result<Vec<Token>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn borrowed_utf8_and_checked_numbers() {
+        assert_eq!(
+            tokenize("`订单.详情` '中''文'").unwrap(),
+            [
+                Token::Ident("订单.详情".into()),
+                Token::StringLit("中'文".into())
+            ]
+        );
+        assert!(tokenize("-").is_err());
+        assert!(tokenize(&format!("{}0", u128::MAX)).is_err());
+        assert_eq!(
+            tokenize(&u128::MAX.to_string()).unwrap(),
+            [Token::StringLit(u128::MAX.to_string())]
+        );
+    }
 
     #[test]
     fn test_basic_tokens() {

@@ -2,14 +2,15 @@ use super::ast::*;
 use super::lexer::Token;
 
 pub struct Parser {
-    tokens: Vec<Token>,
-    pos: usize,
+    tokens: std::vec::IntoIter<Token>,
 }
 
 impl Parser {
     pub fn new(input: &str) -> Result<Self, String> {
         let tokens: Vec<Token> = super::lexer::Lexer::new(input).collect::<Result<Vec<_>, _>>()?;
-        Ok(Parser { tokens, pos: 0 })
+        Ok(Parser {
+            tokens: tokens.into_iter(),
+        })
     }
 
     pub fn parse_statement(&mut self) -> Result<Statement, String> {
@@ -89,16 +90,10 @@ impl Parser {
 
     // --- helpers ---
     fn current(&self) -> Option<&Token> {
-        self.tokens.get(self.pos)
+        self.tokens.as_slice().first()
     }
     fn advance(&mut self) -> Option<Token> {
-        if self.pos < self.tokens.len() {
-            let t = self.tokens[self.pos].clone();
-            self.pos += 1;
-            Some(t)
-        } else {
-            None
-        }
+        self.tokens.next()
     }
     fn skip_statement_terminator(&mut self) {
         if self.current() == Some(&Token::Semicolon) {
@@ -190,7 +185,7 @@ impl Parser {
             self.eat(&Token::By)?;
             let col = self.expect_ident()?;
             let dir = match self.current() {
-                Some(Token::Desc) | Some(Token::Desc_) => {
+                Some(Token::Desc) => {
                     self.advance();
                     OrderDirection::Desc
                 }

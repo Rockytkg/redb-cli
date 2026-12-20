@@ -2,13 +2,9 @@ use thiserror::Error;
 
 /// 统一错误类型
 #[derive(Error, Debug)]
-#[allow(dead_code)]
 pub enum CliError {
     #[error("I/O 错误: {0}")]
     Io(#[from] std::io::Error),
-
-    #[error("redb 错误: {0}")]
-    Redb(#[from] redb::Error),
 
     #[error("redb 事务错误: {0}")]
     Transaction(#[from] redb::TransactionError),
@@ -39,9 +35,6 @@ pub enum CliError {
 
     #[error("不支持的类型: {0}")]
     UnsupportedType(String),
-
-    #[error("类型不匹配: {0}")]
-    TypeMismatch(String),
 
     #[error("无效的值: {0}")]
     InvalidValue(String),
